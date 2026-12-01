@@ -1,0 +1,4 @@
+.env
+rp_bot.db
+__pycache__/
+*.pyc

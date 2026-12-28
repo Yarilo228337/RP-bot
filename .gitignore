@@ -1,0 +1,10 @@
+.env
+env
+*.db
+*.db-wal
+*.db-shm
+*.bak
+__pycache__/
+venv/
+.venv/
+hcp-install-ok

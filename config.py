@@ -1,6 +1,7 @@
 import os
 
-DATA_DIR = os.getenv("DATA_DIR", ".")
+DATA_DIR = os.getenv("DATA_DIR") or ("data" if os.path.isdir("data") else ".")
+os.makedirs(DATA_DIR, exist_ok=True)
 DB_NAME = os.path.join(DATA_DIR, "rp_bot.db")
 
 from dotenv import load_dotenv

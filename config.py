@@ -113,17 +113,16 @@ SEASON_PASS_ITEM_DESCRIPTIONS: dict[str, str] = {
 
 def _build_season_rewards() -> list[dict]:
   rewards: list[dict] = []
-  # Суммарно ровно 350 осколков за 30 ступеней:
-  # 20 * 10 + 8 * 15 + 1 * 10 + 1 * 20 = 350.
+  # Суммарно: 3 жетона уровня (по 1 на 10, 20 и 30 ступенях)
+  # и ровно 350 осколков: 21 * 10 + 8 * 15 + 1 * 20 = 350.
   for tier in range(1, SEASON_PASS_TOTAL_TIERS + 1):
-    # Плавная кривая до 3000 XP за 30 ступеней.
     req_xp = int(
         round(SEASON_PASS_MAX_XP * ((tier / SEASON_PASS_TOTAL_TIERS) ** 1.15))
     )
-    tokens = 2 if tier in (10, 20, 30) else (1 if tier % 5 == 0 else 0)
+    tokens = 1 if tier in (10, 20, 30) else 0
     if tier == 30:
       shards = 20
-    elif tier == 29:
+    elif tier == 27:
       shards = 10
     elif tier % 3 == 0:
       shards = 15

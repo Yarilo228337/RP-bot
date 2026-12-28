@@ -16,10 +16,24 @@ PROXY_URL = os.getenv("PROXY_URL", "").strip() or None
 
 DATA_DIR = (
     os.getenv("DATA_DIR")
-    or ("/app/data" if os.path.isdir("/app/data") else ("data" if os.path.isdir("data") else "."))
+    or (
+        "/app/data"
+        if os.path.isdir("/app/data")
+        else ("data" if os.path.isdir("data") else ".")
+    )
 )
 os.makedirs(DATA_DIR, exist_ok=True)
 DB_NAME = os.getenv("DB_NAME") or os.path.join(DATA_DIR, "rp_bot.db")
+
+print(f"[DB DEBUG] cwd={os.getcwd()}")
+print(f"[DB DEBUG] DATA_DIR={DATA_DIR}")
+print(f"[DB DEBUG] DB_NAME={DB_NAME} (abs={os.path.abspath(DB_NAME)})")
+print(f"[DB DEBUG] exists={os.path.exists(DB_NAME)}")
+if os.path.isdir("/app/data"):
+  try:
+    print(f"[DB DEBUG] /app/data={os.listdir('/app/data')}")
+  except OSError as exc:
+    print(f"[DB DEBUG] /app/data error={exc}")
 
 LUMENS_EMOJI = (
     os.getenv("LUMENS_EMOJI", "<:lumens:1578075192222027857>").strip()
@@ -258,8 +272,8 @@ LEVEL_REWARDS = {
 
 ALL_LEVEL_ROLE_IDS = set()
 for _cfg in LEVEL_REWARDS.values():
-    ALL_LEVEL_ROLE_IDS.update(_cfg["add"])
-    ALL_LEVEL_ROLE_IDS.update(_cfg["remove"])
+  ALL_LEVEL_ROLE_IDS.update(_cfg["add"])
+  ALL_LEVEL_ROLE_IDS.update(_cfg["remove"])
 
 AUTOROLES_DATA = [
     (

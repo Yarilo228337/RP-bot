@@ -10,6 +10,7 @@ from config import (
     DB_NAME,
     LEVEL_TOKEN_MILESTONE,
     LEVEL_TOKENS_PER_MILESTONE,
+    SEASON_PASS_ITEM_DESCRIPTIONS,
     SEASON_PASS_MAX_XP,
     SEASON_PASS_PER_PAGE,
     SEASON_PASS_REWARDS,
@@ -193,6 +194,14 @@ class SeasonPassView(discord.ui.View):
     refresh_btn.callback = self._on_refresh
     self.add_item(refresh_btn)
 
+    items_btn = discord.ui.Button(
+        label="📖 Предметы",
+        style=discord.ButtonStyle.secondary,
+        row=0,
+    )
+    items_btn.callback = self._on_items_info
+    self.add_item(items_btn)
+
     select = SeasonClaimSelect(self, claimable_tiers or [])
     select.row = 1
     self.add_item(select)
@@ -293,6 +302,24 @@ class SeasonPassView(discord.ui.View):
       )
     embed = await self.build_embed_and_sync()
     await interaction.response.edit_message(embed=embed, view=self)
+
+  async def _on_items_info(self, interaction: discord.Interaction):
+    if interaction.user.id != self.owner_id:
+      return await interaction.response.send_message(
+          "❌ Это виджет другого игрока. Вызовите `/pass` для себя.",
+          ephemeral=True,
+      )
+    embed = discord.Embed(
+        title="📖 Предметы сезонного пропуска",
+        description=(
+            "Назначение ключевых предметов из наград пропуска (остальные"
+            " награды без изменений):"
+        ),
+        color=discord.Color.gold(),
+    )
+    for item_name, desc in SEASON_PASS_ITEM_DESCRIPTIONS.items():
+      embed.add_field(name=item_name, value=desc, inline=False)
+    await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
 class LevelsCog(commands.Cog):

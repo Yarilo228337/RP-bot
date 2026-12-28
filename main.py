@@ -32,6 +32,8 @@ COGS_TO_LOAD = [
     "cogs.economy",
     "cogs.quests",
     "cogs.levels",
+    "cogs.admin_restore",
+    "cogs.help",
 ]
 
 

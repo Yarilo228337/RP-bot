@@ -15,6 +15,7 @@ from config import (
     NON_RP_ROLE_ID,
     OWNER_ID,
     RP_ACCESS_ROLE_ID,
+    SHARDS_EMOJI,
     SLOT_BOOST_LUMENS,
     TAVERN_THREAD_ID,
     TICKET_CATEGORY_ID,
@@ -22,11 +23,13 @@ from config import (
     WORLD_MAP_IMAGE_PATH,
 )
 from database import (
+    build_black_market_embed,
     build_board_embed,
     build_image_attachment,
     create_panel_embed,
     ensure_gm_or_staff,
     format_lumens,
+    format_shards,
     generate_character_embed,
     get_stats,
     send_admin_notification,
@@ -54,7 +57,7 @@ SHOP_ITEMS_BY_ID = {item["id"]: item for item in TOKEN_SHOP_ITEMS}
 
 
 async def update_panel_message(bot_client: commands.Bot):
-  total, pending, ch_id, msg_id, _, _ = await get_stats()
+  total, pending, ch_id, msg_id, _, _, _, _ = await get_stats()
   if ch_id and msg_id:
     channel = bot_client.get_channel(ch_id)
     if channel:
@@ -68,7 +71,7 @@ async def update_panel_message(bot_client: commands.Bot):
 
 
 async def update_board_message(bot_client: commands.Bot):
-  _, _, _, _, b_channel_id, b_message_id = await get_stats()
+  _, _, _, _, b_channel_id, b_message_id, _, _ = await get_stats()
   if b_channel_id and b_message_id:
     channel = bot_client.get_channel(b_channel_id)
     if channel:
@@ -78,6 +81,218 @@ async def update_board_message(bot_client: commands.Bot):
         await msg.edit(embed=embed, view=QuestBoardView())
       except (discord.NotFound, discord.HTTPException):
         pass
+
+
+async def update_black_market_message(bot_client: commands.Bot):
+  _, _, _, _, _, _, bm_channel_id, bm_message_id = await get_stats()
+  if bm_channel_id and bm_message_id:
+    channel = bot_client.get_channel(bm_channel_id)
+    if channel:
+      try:
+        async with aiosqlite.connect(DB_NAME) as db:
+          async with db.execute(
+              "SELECT id, name, description, price_shards, quantity, stock"
+              " FROM black_market_items WHERE active = 1 ORDER BY id ASC"
+          ) as cur:
+            items = await cur.fetchall()
+        msg = await channel.fetch_message(bm_message_id)
+        await msg.edit(
+            embed=await build_black_market_embed(),
+            view=BlackMarketView(items),
+        )
+      except (discord.NotFound, discord.HTTPException):
+        pass
+
+
+class BlackMarketSlotSelect(discord.ui.Select):
+
+  def __init__(self, item_row: tuple, characters: list[tuple]):
+    self.item_row = item_row
+    options = [
+        discord.SelectOption(
+            label=f"Слот {c[0]}: {c[1]}"[:100],
+            description=f"{SHARDS_EMOJI} {c[2]} осколков"[:100],
+            value=str(c[0]),
+        )
+        for c in characters
+    ]
+    super().__init__(
+        placeholder="Выберите слот персонажа для получения товара...",
+        options=options,
+    )
+
+  async def callback(self, interaction: discord.Interaction):
+    slot = int(self.values[0])
+    item_id = self.item_row[0]
+    async with aiosqlite.connect(DB_NAME) as db:
+      await db.execute("BEGIN IMMEDIATE")
+      async with db.execute(
+          "SELECT name, description, price_shards, quantity, stock, active"
+          " FROM black_market_items WHERE id = ?",
+          (item_id,),
+      ) as cur:
+        cur_item = await cur.fetchone()
+      if not cur_item or not cur_item[5] or cur_item[4] == 0:
+        await db.rollback()
+        return await interaction.response.send_message(
+            "❌ Товар недоступен или закончился.", ephemeral=True
+        )
+      name, desc, price, qty, stock, _ = cur_item
+      async with db.execute(
+          "SELECT name, shards FROM characters WHERE user_id = ? AND slot = ?",
+          (interaction.user.id, slot),
+      ) as cur:
+        char_row = await cur.fetchone()
+      if not char_row:
+        await db.rollback()
+        return await interaction.response.send_message(
+            f"❌ У вас нет персонажа в слоте {slot}.", ephemeral=True
+        )
+      if char_row[1] < price:
+        await db.rollback()
+        return await interaction.response.send_message(
+            f"❌ Недостаточно осколков у **{char_row[0]}** (баланс:"
+            f" {format_shards(char_row[1])}, нужно {format_shards(price)}).",
+            ephemeral=True,
+        )
+      new_shards = char_row[1] - price
+      await db.execute(
+          "UPDATE characters SET shards = ? WHERE user_id = ? AND slot = ?",
+          (new_shards, interaction.user.id, slot),
+      )
+      async with db.execute(
+          "SELECT id FROM inventory WHERE user_id = ? AND slot = ? AND"
+          " item_name = ?",
+          (interaction.user.id, slot, name),
+      ) as cur:
+        inv_row = await cur.fetchone()
+      if inv_row:
+        await db.execute(
+            "UPDATE inventory SET quantity = quantity + ? WHERE id = ?",
+            (qty, inv_row[0]),
+        )
+      else:
+        await db.execute(
+            "INSERT INTO inventory (user_id, slot, item_name, quantity,"
+            " description) VALUES (?, ?, ?, ?, ?)",
+            (
+                interaction.user.id,
+                slot,
+                name,
+                qty,
+                f"Чёрный рынок: {desc}"[:250],
+            ),
+        )
+      if stock > 0:
+        new_stock = stock - 1
+        await db.execute(
+            "UPDATE black_market_items SET stock = ?, active = ? WHERE id = ?",
+            (new_stock, 1 if new_stock > 0 else 0, item_id),
+        )
+      await db.commit()
+
+    await interaction.response.send_message(
+        f"✅ Куплено **«{name}»** x{qty} для **{char_row[0]}** (Слот {slot})."
+        f" Остаток: {format_shards(new_shards)}.",
+        ephemeral=True,
+    )
+    await update_black_market_message(interaction.client)
+    await send_log(
+        guild=interaction.guild,
+        title="🕶️ Покупка на чёрном рынке",
+        description=(
+            f"**Игрок:** {interaction.user.mention} (`{char_row[0]}`, Слот"
+            f" {slot})\n**Товар:** `{name}` x{qty}\n**Списано:**"
+            f" {format_shards(price)}\n**Остаток:** {format_shards(new_shards)}"
+        ),
+        color=discord.Color.dark_purple(),
+    )
+
+
+class BlackMarketItemSelect(discord.ui.Select):
+
+  def __init__(self, items: list[tuple]):
+    options = [
+        discord.SelectOption(
+            label=f"[{i[0]}] {i[1]}"[:100],
+            description=f"{i[3]} осколков | x{i[4]}"[:100],
+            value=str(i[0]),
+        )
+        for i in items[:25]
+    ]
+    super().__init__(
+        placeholder="Выберите товар чёрного рынка...",
+        custom_id="select_black_market_item",
+        disabled=not items,
+        options=options,
+    )
+
+  async def callback(self, interaction: discord.Interaction):
+    item_id = int(self.values[0])
+    async with aiosqlite.connect(DB_NAME) as db:
+      async with db.execute(
+          "SELECT id, name, description, price_shards, quantity, stock FROM"
+          " black_market_items WHERE id = ? AND active = 1",
+          (item_id,),
+      ) as cur:
+        item = await cur.fetchone()
+      async with db.execute(
+          "SELECT slot, name, shards FROM characters WHERE user_id = ? ORDER BY"
+          " slot ASC",
+          (interaction.user.id,),
+      ) as cur:
+        chars = await cur.fetchall()
+    if not item:
+      return await interaction.response.send_message(
+          "❌ Товар недоступен.", ephemeral=True
+      )
+    if not chars:
+      return await interaction.response.send_message(
+          "❌ У вас нет зарегистрированных персонажей.", ephemeral=True
+      )
+    view = discord.ui.View(timeout=60)
+    view.add_item(BlackMarketSlotSelect(item, chars))
+    await interaction.response.send_message(
+        f"Товар: **{item[1]}** ({format_shards(item[3])}). Выберите слот:",
+        view=view,
+        ephemeral=True,
+    )
+
+
+class BlackMarketView(discord.ui.View):
+
+  def __init__(self, items: Optional[list[tuple]] = None):
+    super().__init__(timeout=None)
+    if items:
+      self.add_item(BlackMarketItemSelect(items))
+    else:
+      self.add_item(
+          discord.ui.Select(
+              placeholder="Ассортимент обновляется...",
+              options=[discord.SelectOption(label="Нет товаров", value="empty")],
+              disabled=True,
+              custom_id="select_black_market_item_empty",
+          )
+      )
+
+  @discord.ui.button(
+      label="Обновить витрину",
+      style=discord.ButtonStyle.secondary,
+      emoji="🔄",
+      custom_id="btn_bm_refresh",
+  )
+  async def refresh_bm(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    async with aiosqlite.connect(DB_NAME) as db:
+      async with db.execute(
+          "SELECT id, name, description, price_shards, quantity, stock FROM"
+          " black_market_items WHERE active = 1 ORDER BY id ASC"
+      ) as cur:
+        items = await cur.fetchall()
+    await interaction.response.edit_message(
+        embed=await build_black_market_embed(), view=BlackMarketView(items)
+    )
 
 
 async def _spend_user_tokens(
@@ -1037,8 +1252,8 @@ class ApproveCharacterModal(
         )
 
       await db.execute(
-          """INSERT INTO characters (user_id, slot, name, age, race, lumens, notes)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+          """INSERT INTO characters (user_id, slot, name, age, race, lumens, shards, notes)
+                   VALUES (?, ?, ?, ?, ?, ?, 0, ?)""",
           (
               self.target_user.id,
               free_slot,
@@ -1089,7 +1304,7 @@ class ApproveCharacterModal(
             f" {self.char_name.value.strip()}\n⏳ **Возраст:**"
             f" {self.char_age.value.strip()}\n🧬 **Раса:**"
             f" {self.char_race.value.strip()}\n✨ **Баланс:**"
-            f" {format_lumens(applied_boost_lumens)}\n📝 **Заметки:**"
+            f" {format_lumens(applied_boost_lumens)} • {format_shards(0)}\n📝 **Заметки:**"
             f" {notes_val[:300]}{boost_note}{role_msg}"
         ),
         color=discord.Color.green(),
@@ -1311,7 +1526,9 @@ class OpenTicketView(discord.ui.View):
           await db.commit()
       except Exception:
         try:
-          await ticket_channel.delete(reason="Не удалось зарегистрировать тикет в базе")
+          await ticket_channel.delete(
+              reason="Не удалось зарегистрировать тикет в базе"
+          )
         except discord.HTTPException:
           pass
         return await interaction.followup.send(
@@ -1357,8 +1574,10 @@ class CharacterSelectMenu(discord.ui.Select):
     self.target_user = target_user
     options = [
         discord.SelectOption(
-            label=f"Слот {char[0]}: {char[1]}",
-            description=f"Раса: {char[3]} | Баланс: {char[4]} люменов",
+            label=f"Слот {char[0]}: {char[1]}"[:100],
+            description=(
+                f"Раса: {char[3]} | {char[4]} люменов | {char[5]} осколков"
+            )[:100],
             value=str(char[0]),
         )
         for char in characters

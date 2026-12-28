@@ -4,7 +4,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from config import DB_NAME
-from database import ensure_gm_or_staff, format_lumens, send_log
+from database import ensure_gm_or_staff, format_lumens, format_shards, send_log
 
 
 class EconomyCog(commands.Cog):
@@ -560,6 +560,187 @@ class EconomyCog(commands.Cog):
             f" {target_slot})\n**Сумма перевода:** {format_lumens(amount)}"
         ),
         color=discord.Color.purple(),
+    )
+
+  @app_commands.command(
+      name="shards_add", description="Начислить осколки персонажу (для ГМ)"
+  )
+  @app_commands.rename(member="игрок", slot="слот", amount="сумма")
+  async def shards_add(
+      self,
+      interaction: discord.Interaction,
+      member: discord.Member,
+      slot: int,
+      amount: int,
+  ):
+    if not await ensure_gm_or_staff(interaction):
+      return
+    await interaction.response.defer()
+    if slot not in [1, 2, 3] or amount <= 0:
+      return await interaction.followup.send(
+          "❌ Проверьте слот (1-3) и сумму (> 0)."
+      )
+    async with aiosqlite.connect(DB_NAME) as db:
+      await db.execute("BEGIN IMMEDIATE")
+      async with db.execute(
+          "SELECT name, shards FROM characters WHERE user_id = ? AND slot = ?",
+          (member.id, slot),
+      ) as cur:
+        char = await cur.fetchone()
+      if not char:
+        await db.rollback()
+        return await interaction.followup.send(
+            f"❌ У {member.mention} нет персонажа в слоте {slot}."
+        )
+      new_bal = char[1] + amount
+      await db.execute(
+          "UPDATE characters SET shards = ? WHERE user_id = ? AND slot = ?",
+          (new_bal, member.id, slot),
+      )
+      await db.commit()
+    await interaction.followup.send(
+        f"🪨 Персонажу **{char[0]}** (Слот {slot}) начислено"
+        f" {format_shards(amount)}. Новый баланс: {format_shards(new_bal)}."
+    )
+    await send_log(
+        guild=interaction.guild,
+        title="🪨 Осколки начислены",
+        description=(
+            f"**ГМ / Администратор:** {interaction.user.mention}\n**Игрок:**"
+            f" {member.mention}\n**Персонаж:** `{char[0]}` (Слот"
+            f" {slot})\n**Начислено:** +{format_shards(amount)}\n**Новый"
+            f" баланс:** {format_shards(new_bal)}"
+        ),
+        color=discord.Color.dark_purple(),
+    )
+
+  @app_commands.command(
+      name="shards_remove", description="Списать осколки у персонажа (для ГМ)"
+  )
+  @app_commands.rename(member="игрок", slot="слот", amount="сумма")
+  async def shards_remove(
+      self,
+      interaction: discord.Interaction,
+      member: discord.Member,
+      slot: int,
+      amount: int,
+  ):
+    if not await ensure_gm_or_staff(interaction):
+      return
+    await interaction.response.defer()
+    if slot not in [1, 2, 3] or amount <= 0:
+      return await interaction.followup.send(
+          "❌ Проверьте слот (1-3) и сумму (> 0)."
+      )
+    async with aiosqlite.connect(DB_NAME) as db:
+      await db.execute("BEGIN IMMEDIATE")
+      async with db.execute(
+          "SELECT name, shards FROM characters WHERE user_id = ? AND slot = ?",
+          (member.id, slot),
+      ) as cur:
+        char = await cur.fetchone()
+      if not char:
+        await db.rollback()
+        return await interaction.followup.send(
+            f"❌ У {member.mention} нет персонажа в слоте {slot}."
+        )
+      new_bal = max(0, char[1] - amount)
+      await db.execute(
+          "UPDATE characters SET shards = ? WHERE user_id = ? AND slot = ?",
+          (new_bal, member.id, slot),
+      )
+      await db.commit()
+    await interaction.followup.send(
+        f"🪨 У персонажа **{char[0]}** (Слот {slot}) списано"
+        f" {format_shards(amount)}. Новый баланс: {format_shards(new_bal)}."
+    )
+    await send_log(
+        guild=interaction.guild,
+        title="🪨 Осколки списаны",
+        description=(
+            f"**ГМ / Администратор:** {interaction.user.mention}\n**Игрок:**"
+            f" {member.mention}\n**Персонаж:** `{char[0]}` (Слот"
+            f" {slot})\n**Списано:** -{format_shards(amount)}\n**Новый"
+            f" баланс:** {format_shards(new_bal)}"
+        ),
+        color=discord.Color.orange(),
+    )
+
+  @app_commands.command(
+      name="pay_shards",
+      description="Перевести осколки с одного персонажа другому",
+  )
+  @app_commands.rename(
+      my_slot="мой_слот",
+      target_member="получатель",
+      target_slot="слот_получателя",
+      amount="сумма",
+  )
+  async def pay_shards(
+      self,
+      interaction: discord.Interaction,
+      my_slot: int,
+      target_member: discord.Member,
+      target_slot: int,
+      amount: int,
+  ):
+    await interaction.response.defer()
+    if my_slot not in [1, 2, 3] or target_slot not in [1, 2, 3] or amount <= 0:
+      return await interaction.followup.send(
+          "❌ Проверьте слоты (1-3) и сумму (> 0)."
+      )
+    if interaction.user.id == target_member.id and my_slot == target_slot:
+      return await interaction.followup.send(
+          "❌ Нельзя переводить осколки в один и тот же слот."
+      )
+    async with aiosqlite.connect(DB_NAME) as db:
+      await db.execute("BEGIN IMMEDIATE")
+      async with db.execute(
+          "SELECT name, shards FROM characters WHERE user_id = ? AND slot = ?",
+          (interaction.user.id, my_slot),
+      ) as cur:
+        sender = await cur.fetchone()
+      if not sender or sender[1] < amount:
+        await db.rollback()
+        return await interaction.followup.send(
+            "❌ Недостаточно осколков для перевода."
+        )
+      async with db.execute(
+          "SELECT name FROM characters WHERE user_id = ? AND slot = ?",
+          (target_member.id, target_slot),
+      ) as cur:
+        receiver = await cur.fetchone()
+      if not receiver:
+        await db.rollback()
+        return await interaction.followup.send(
+            f"❌ У {target_member.mention} нет персонажа в слоте {target_slot}."
+        )
+      await db.execute(
+          "UPDATE characters SET shards = shards - ? WHERE user_id = ? AND"
+          " slot = ?",
+          (amount, interaction.user.id, my_slot),
+      )
+      await db.execute(
+          "UPDATE characters SET shards = shards + ? WHERE user_id = ? AND"
+          " slot = ?",
+          (amount, target_member.id, target_slot),
+      )
+      await db.commit()
+    await interaction.followup.send(
+        f"🪨 Перевод выполнен! **{sender[0]}** (Слот {my_slot}) передал"
+        f" {format_shards(amount)} персонажу **{receiver[0]}** (Слот"
+        f" {target_slot} игрока {target_member.mention})."
+    )
+    await send_log(
+        guild=interaction.guild,
+        title="🪨 Перевод осколков",
+        description=(
+            f"**Отправитель:** {interaction.user.mention} (`{sender[0]}`, Слот"
+            f" {my_slot})\n**Получатель:** {target_member.mention}"
+            f" (`{receiver[0]}`, Слот {target_slot})\n**Сумма:**"
+            f" {format_shards(amount)}"
+        ),
+        color=discord.Color.dark_purple(),
     )
 
 

@@ -9,6 +9,7 @@ from config import DB_NAME
 from database import (
     ensure_gm_or_staff,
     format_lumens,
+    format_shards,
     is_admin_member,
     is_gm_or_staff_member,
     send_log,
@@ -39,14 +40,15 @@ class CharactersCog(commands.Cog):
 
     async with aiosqlite.connect(DB_NAME) as db:
       async with db.execute(
-          "SELECT slot, name, age, race, lumens, notes FROM characters WHERE"
-          " user_id = ? ORDER BY slot ASC",
+          "SELECT slot, name, age, race, lumens, shards, notes FROM characters"
+          " WHERE user_id = ? ORDER BY slot ASC",
           (target.id,),
       ) as cur:
         chars = await cur.fetchall()
 
       async with db.execute(
-          "SELECT slot, COUNT(*) FROM achievements WHERE user_id = ? GROUP BY slot",
+          "SELECT slot, COUNT(*) FROM achievements WHERE user_id = ? GROUP BY"
+          " slot",
           (target.id,),
       ) as cur:
         ach_counts = dict(await cur.fetchall())
@@ -72,8 +74,8 @@ class CharactersCog(commands.Cog):
           name=f"Слот {c[0]}: {c[1]}",
           value=(
               f"• Раса: {c[3]} | Возраст: {c[2]}\n• Баланс:"
-              f" {format_lumens(c[4])} | 🏆 Достижений: `{ach_total}`\n•"
-              f" Особенности: {c[5][:40]}"
+              f" {format_lumens(c[4])} • {format_shards(c[5])} |"
+              f" 🏆 Достижений: `{ach_total}`\n• Особенности: {c[6][:40]}"
           ),
           inline=False,
       )
@@ -154,7 +156,9 @@ class CharactersCog(commands.Cog):
         ),
         color=discord.Color.gold(),
     )
-    embed.set_footer(text=f"Выдал: {interaction.user.display_name} • {awarded_date}")
+    embed.set_footer(
+        text=f"Выдал: {interaction.user.display_name} • {awarded_date}"
+    )
     await interaction.followup.send(embed=embed)
 
     await send_log(

@@ -1,8 +1,10 @@
 import asyncio
+import aiosqlite
 import discord
 from discord.ext import commands
 
 from config import (
+    DB_NAME,
     MIN_RP_POST_CHARS,
     POST_MERGE_TIMEOUT,
     PROXY_URL,
@@ -18,6 +20,7 @@ from database import (
 )
 from views import (
     AutoRoleControlView,
+    BlackMarketView,
     FAQControlView,
     LoreControlView,
     OpenTicketView,
@@ -57,6 +60,13 @@ class RPBot(commands.Bot):
         for ext in COGS_TO_LOAD:
             await self.load_extension(ext)
 
+        async with aiosqlite.connect(DB_NAME) as db:
+            async with db.execute(
+                "SELECT id, name, description, price_shards, quantity, stock"
+                " FROM black_market_items WHERE active = 1 ORDER BY id ASC"
+            ) as cur:
+                bm_items = await cur.fetchall()
+
         self.add_view(OpenTicketView())
         self.add_view(TicketControlView())
         self.add_view(QuestBoardView())
@@ -65,6 +75,7 @@ class RPBot(commands.Bot):
         self.add_view(FAQControlView())
         self.add_view(AutoRoleControlView())
         self.add_view(ShopControlView())
+        self.add_view(BlackMarketView(bm_items))
 
         self.season_watcher_task = asyncio.create_task(self._season_watcher())
 

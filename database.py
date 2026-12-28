@@ -23,6 +23,7 @@ from config import (
     RULES_CHANNEL_ID,
     SEASON_MONTHS,
     SEASON_PASS_REWARDS,
+    SHARDS_EMOJI,
     TAVERN_THREAD_ID,
     TOKEN_SHOP_ITEMS,
 )
@@ -47,6 +48,10 @@ def get_season_end_utc(now: Optional[datetime] = None) -> datetime:
 
 def format_lumens(amount: int) -> str:
   return f"{LUMENS_EMOJI} `{amount}` люменов"
+
+
+def format_shards(amount: int) -> str:
+  return f"{SHARDS_EMOJI} `{amount}` осколков"
 
 
 def calculate_milestone_tokens(
@@ -285,6 +290,9 @@ async def claim_season_reward(
   if not reward:
     return False, "❌ Такой ступени сезонного пропуска не существует."
 
+  shards_amount = reward.get("shards", 0)
+  lumens_amount = reward.get("lumens", 0)
+
   async with aiosqlite.connect(DB_NAME) as db:
     await db.execute("BEGIN IMMEDIATE")
     season_id = await ensure_current_season(db)
@@ -315,11 +323,12 @@ async def claim_season_reward(
         await db.rollback()
         return False, "❌ Награда этой ступени уже получена в текущем сезоне."
 
-    need_char = reward["lumens"] > 0 or bool(reward["item_name"])
+    need_char = shards_amount > 0 or lumens_amount > 0 or bool(reward["item_name"])
     char_name = None
     if need_char:
       async with db.execute(
-          "SELECT name, lumens FROM characters WHERE user_id = ? AND slot = ?",
+          "SELECT name, lumens, shards FROM characters WHERE user_id = ? AND"
+          " slot = ?",
           (member.id, slot),
       ) as cur:
         char_row = await cur.fetchone()
@@ -327,15 +336,21 @@ async def claim_season_reward(
         await db.rollback()
         return (
             False,
-            f"❌ Для получения люменов/предмета нужен персонаж в слоте {slot}."
+            f"❌ Для получения осколков/предмета нужен персонаж в слоте {slot}."
             " Укажите другой слот в `/pass_claim`.",
         )
       char_name = char_row[0]
-      if reward["lumens"] > 0:
+      if shards_amount > 0:
+        await db.execute(
+            "UPDATE characters SET shards = shards + ? WHERE user_id = ?"
+            " AND slot = ?",
+            (shards_amount, member.id, slot),
+        )
+      if lumens_amount > 0:
         await db.execute(
             "UPDATE characters SET lumens = lumens + ? WHERE user_id = ?"
             " AND slot = ?",
-            (reward["lumens"], member.id, slot),
+            (lumens_amount, member.id, slot),
         )
       if reward["item_name"]:
         qty = max(1, reward.get("item_qty", 1))
@@ -408,8 +423,10 @@ async def claim_season_reward(
   parts = [f"**{reward['title']}** (ступень {tier})"]
   if reward["tokens"] > 0:
     parts.append(f"+{reward['tokens']} жетонов")
-  if reward["lumens"] > 0:
-    parts.append(f"{format_lumens(reward['lumens'])} -> {char_name} (слот {slot})")
+  if shards_amount > 0:
+    parts.append(f"{format_shards(shards_amount)} -> {char_name} (слот {slot})")
+  if lumens_amount > 0:
+    parts.append(f"{format_lumens(lumens_amount)} -> {char_name} (слот {slot})")
   if reward["item_name"]:
     parts.append(
         f"{reward['item_name']} x{max(1, reward.get('item_qty', 1))} ->"
@@ -618,7 +635,9 @@ async def init_db():
                 panel_channel_id INTEGER DEFAULT 0,
                 panel_message_id INTEGER DEFAULT 0,
                 board_channel_id INTEGER DEFAULT 0,
-                board_message_id INTEGER DEFAULT 0
+                board_message_id INTEGER DEFAULT 0,
+                bm_channel_id INTEGER DEFAULT 0,
+                bm_message_id INTEGER DEFAULT 0
             )
         """)
     await db.execute("""
@@ -644,8 +663,20 @@ async def init_db():
                 age TEXT NOT NULL,
                 race TEXT NOT NULL,
                 lumens INTEGER DEFAULT 0,
+                shards INTEGER DEFAULT 0,
                 notes TEXT DEFAULT 'Отсутствуют',
                 PRIMARY KEY (user_id, slot)
+            )
+        """)
+    await db.execute("""
+            CREATE TABLE IF NOT EXISTS black_market_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                price_shards INTEGER NOT NULL,
+                quantity INTEGER DEFAULT 1,
+                stock INTEGER DEFAULT -1,
+                active INTEGER DEFAULT 1
             )
         """)
     await db.execute("""
@@ -702,6 +733,9 @@ async def init_db():
                 created_at TEXT DEFAULT ''
             )
         """)
+    await _ensure_column(db, "characters", "shards", "INTEGER DEFAULT 0")
+    await _ensure_column(db, "stats", "bm_channel_id", "INTEGER DEFAULT 0")
+    await _ensure_column(db, "stats", "bm_message_id", "INTEGER DEFAULT 0")
     await _ensure_column(db, "user_levels", "tokens", "INTEGER DEFAULT 0")
     await _ensure_column(
         db, "user_levels", "max_rewarded_level", "INTEGER DEFAULT 0"
@@ -723,7 +757,8 @@ async def get_stats():
   async with aiosqlite.connect(DB_NAME) as db:
     async with db.execute(
         "SELECT total_tickets, panel_channel_id, panel_message_id,"
-        " board_channel_id, board_message_id FROM stats WHERE id = 1"
+        " board_channel_id, board_message_id, bm_channel_id, bm_message_id"
+        " FROM stats WHERE id = 1"
     ) as cur:
       stat_row = await cur.fetchone()
     async with db.execute("SELECT COUNT(*) FROM tickets") as cur:
@@ -734,6 +769,8 @@ async def get_stats():
   message_id = stat_row[2] if stat_row else 0
   b_channel_id = stat_row[3] if stat_row else 0
   b_message_id = stat_row[4] if stat_row else 0
+  bm_channel_id = stat_row[5] if stat_row and len(stat_row) > 5 else 0
+  bm_message_id = stat_row[6] if stat_row and len(stat_row) > 6 else 0
   return (
       total_count,
       pending_count,
@@ -741,7 +778,44 @@ async def get_stats():
       message_id,
       b_channel_id,
       b_message_id,
+      bm_channel_id,
+      bm_message_id,
   )
+
+
+async def build_black_market_embed() -> discord.Embed:
+  async with aiosqlite.connect(DB_NAME) as db:
+    async with db.execute(
+        "SELECT id, name, description, price_shards, quantity, stock FROM"
+        " black_market_items WHERE active = 1 ORDER BY id ASC"
+    ) as cur:
+      items = await cur.fetchall()
+
+  embed = discord.Embed(
+      title="🕶️ Лавка нижних уровней — Чёрный рынок",
+      description=(
+          f"Нелегальные и редкие товары. Оплата в **Осколках** ({SHARDS_EMOJI})"
+          " — товар идёт в инвентарь выбранного слота."
+      ),
+      color=0x1E1F22,
+  )
+  if not items:
+    embed.add_field(
+        name="Ассортимент пуст",
+        value="*Сейчас нет активных товаров (`/bm_add`).*",
+        inline=False,
+    )
+    return embed
+
+  for item_id, name, desc, price, qty, stock in items:
+    stock_txt = "∞" if stock < 0 else str(stock)
+    qty_txt = f" x{qty}" if qty > 1 else ""
+    embed.add_field(
+        name=f"[{item_id}] {name}{qty_txt} — {format_shards(price)}",
+        value=f"• {desc}\n• **Остаток:** `{stock_txt}`",
+        inline=False,
+    )
+  return embed
 
 
 def create_panel_embed(total: int, pending: int) -> discord.Embed:
@@ -852,8 +926,8 @@ async def generate_character_embed(
 ) -> Optional[discord.Embed]:
   async with aiosqlite.connect(DB_NAME) as db:
     async with db.execute(
-        "SELECT slot, name, age, race, lumens, notes FROM characters WHERE"
-        " user_id = ? AND slot = ?",
+        "SELECT slot, name, age, race, lumens, shards, notes FROM characters"
+        " WHERE user_id = ? AND slot = ?",
         (user_id, slot),
     ) as cur:
       char = await cur.fetchone()
@@ -892,7 +966,11 @@ async def generate_character_embed(
   )
   embed.add_field(name="⏳ Возраст", value=char[2], inline=True)
   embed.add_field(name="🧬 Раса", value=char[3], inline=True)
-  embed.add_field(name="✨ Баланс", value=format_lumens(char[4]), inline=True)
+  embed.add_field(
+      name="✨ Баланс",
+      value=f"{format_lumens(char[4])}\n{format_shards(char[5])}",
+      inline=True,
+  )
 
   if achievements:
     ach_lines = []
@@ -942,6 +1020,6 @@ async def generate_character_embed(
         name="🎒 Инвентарь", value="*Инвентарь пуст*", inline=False
     )
 
-  embed.add_field(name="📝 Заметки / Особенности", value=char[5], inline=False)
+  embed.add_field(name="📝 Заметки / Особенности", value=char[6], inline=False)
   embed.set_footer(text=f"Слот: {char[0]} из 3")
   return embed

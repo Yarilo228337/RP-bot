@@ -22,6 +22,7 @@ from database import (
     calculate_milestone_tokens,
     claim_season_reward,
     ensure_gm_or_staff,
+    format_shards,
     get_season_end_utc,
     get_season_progress,
     grant_xp_to_member,
@@ -78,7 +79,9 @@ class SeasonClaimSelect(discord.ui.Select):
       extras = []
       if r["tokens"] > 0:
         extras.append(f"+{r['tokens']} жетонов")
-      if r["lumens"] > 0:
+      if r.get("shards", 0) > 0:
+        extras.append(f"{r['shards']} осколков")
+      if r.get("lumens", 0) > 0:
         extras.append(f"{r['lumens']} люменов")
       if r["item_name"]:
         extras.append(r["item_name"])
@@ -124,7 +127,11 @@ class SeasonClaimSelect(discord.ui.Select):
           "❌ Ступень не найдена.", ephemeral=True
       )
 
-    needs_slot = reward["lumens"] > 0 or bool(reward["item_name"])
+    needs_slot = (
+        reward.get("shards", 0) > 0
+        or reward.get("lumens", 0) > 0
+        or bool(reward["item_name"])
+    )
     if needs_slot:
       return await interaction.response.send_modal(
           SeasonSlotModal(self.parent_view, tier=tier)
@@ -245,7 +252,9 @@ class SeasonPassView(discord.ui.View):
       parts = []
       if r["tokens"] > 0:
         parts.append(f"+{r['tokens']} жетонов")
-      if r["lumens"] > 0:
+      if r.get("shards", 0) > 0:
+        parts.append(format_shards(r["shards"]))
+      if r.get("lumens", 0) > 0:
         parts.append(f"{r['lumens']} люменов")
       if r["item_name"]:
         parts.append(f"{r['item_name']} x{max(1, r.get('item_qty', 1))}")
@@ -253,12 +262,16 @@ class SeasonPassView(discord.ui.View):
       lines.append(f"{badge} **{tier}.** `{req_xp} XP` — {reward_txt}")
 
     embed = discord.Embed(
-        title=f"🎟️ Сезонный пропуск ({season_id}) — Стр. {self.page + 1}/{self.total_pages}",
+        title=(
+            f"🎟️ Сезонный пропуск ({season_id}) — Стр."
+            f" {self.page + 1}/{self.total_pages}"
+        ),
         description=(
-            f"**Опыт сезона:** `[{xp_bar}]` **{season_xp} / {SEASON_PASS_MAX_XP} XP**\n"
-            f"**Получено наград:** `[{tiers_bar}]` **{claimed_count} / {SEASON_PASS_TOTAL_TIERS}**\n"
-            f"**Доступно к получению:** `{len(claimable)}` • **Сброс:** `{end_dt.strftime('%d.%m.%Y')} UTC`\n\n"
-            + "\n".join(lines)
+            f"**Опыт сезона:** `[{xp_bar}]` **{season_xp} /"
+            f" {SEASON_PASS_MAX_XP} XP**\n**Получено наград:** `[{tiers_bar}]`"
+            f" **{claimed_count} / {SEASON_PASS_TOTAL_TIERS}**\n**Доступно к"
+            f" получению:** `{len(claimable)}` • **Сброс:**"
+            f" `{end_dt.strftime('%d.%m.%Y')} UTC`\n\n" + "\n".join(lines)
         ),
         color=discord.Color.gold(),
     )
@@ -455,7 +468,7 @@ class LevelsCog(commands.Cog):
   @app_commands.rename(tier="ступень", slot="слот")
   @app_commands.describe(
       tier="Номер ступени пропуска (1-30)",
-      slot="Слот персонажа (1-3) для люменов и предметов",
+      slot="Слот персонажа (1-3) для осколков и предметов",
   )
   async def pass_claim_command(
       self,

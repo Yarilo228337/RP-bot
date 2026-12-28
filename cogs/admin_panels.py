@@ -6,15 +6,19 @@ from discord.ext import commands
 
 from config import AUTOROLES_DATA, DB_NAME
 from database import (
+    build_black_market_embed,
     build_board_embed,
     build_shop_embed,
     create_panel_embed,
     ensure_admin,
+    format_shards,
     get_stats,
+    send_log,
 )
 from texts import WELCOME_PANEL_TEXT
 from views import (
     AutoRoleControlView,
+    BlackMarketView,
     FAQControlView,
     LoreControlView,
     NewsModal,
@@ -22,6 +26,7 @@ from views import (
     QuestBoardView,
     RulesControlView,
     ShopControlView,
+    update_black_market_message,
 )
 
 
@@ -162,7 +167,7 @@ class AdminPanelsCog(commands.Cog):
     if not await ensure_admin(interaction):
       return
     await interaction.response.defer(ephemeral=True)
-    total, pending, _, _, _, _ = await get_stats()
+    total, pending, _, _, _, _, _, _ = await get_stats()
     embed = create_panel_embed(total, pending)
     msg = await interaction.channel.send(embed=embed, view=OpenTicketView())
 
@@ -197,6 +202,154 @@ class AdminPanelsCog(commands.Cog):
       await db.commit()
     await interaction.followup.send(
         "Доска контрактов успешно выставлена!", ephemeral=True
+    )
+
+  @app_commands.command(
+      name="setup_black_market",
+      description="Отправить витрину Чёрного рынка в текущий канал",
+  )
+  async def setup_black_market(self, interaction: discord.Interaction):
+    if not await ensure_admin(interaction):
+      return
+    await interaction.response.defer(ephemeral=True)
+
+    async with aiosqlite.connect(DB_NAME) as db:
+      async with db.execute(
+          "SELECT id, name, description, price_shards, quantity, stock FROM"
+          " black_market_items WHERE active = 1 ORDER BY id ASC"
+      ) as cur:
+        items = await cur.fetchall()
+
+    embed = await build_black_market_embed()
+    msg = await interaction.channel.send(
+        embed=embed, view=BlackMarketView(items)
+    )
+
+    async with aiosqlite.connect(DB_NAME) as db:
+      await db.execute(
+          "UPDATE stats SET bm_channel_id = ?, bm_message_id = ? WHERE id = 1",
+          (interaction.channel.id, msg.id),
+      )
+      await db.commit()
+
+    await interaction.followup.send(
+        "✅ Витрина Чёрного рынка успешно выставлена!", ephemeral=True
+    )
+
+  @app_commands.command(
+      name="bm_add",
+      description="Добавить товар на Чёрный рынок (для администрации)",
+  )
+  @app_commands.rename(
+      name="название",
+      description="описание",
+      price_shards="цена_осколки",
+      quantity="количество",
+      stock="остаток",
+  )
+  @app_commands.describe(
+      name="Название товара",
+      description="Краткое описание товара",
+      price_shards="Цена в осколках (> 0)",
+      quantity="Количество штук в одной покупке (по умолчанию 1)",
+      stock="Лимит штук на витрине (-1 для бесконечного)",
+  )
+  async def bm_add(
+      self,
+      interaction: discord.Interaction,
+      name: str,
+      description: str,
+      price_shards: int,
+      quantity: int = 1,
+      stock: int = -1,
+  ):
+    if not await ensure_admin(interaction):
+      return
+    await interaction.response.defer(ephemeral=True)
+    if price_shards <= 0 or quantity <= 0:
+      return await interaction.followup.send(
+          "❌ Цена и количество должны быть больше нуля.", ephemeral=True
+      )
+
+    async with aiosqlite.connect(DB_NAME) as db:
+      cur = await db.execute(
+          "INSERT INTO black_market_items (name, description, price_shards,"
+          " quantity, stock, active) VALUES (?, ?, ?, ?, ?, 1)",
+          (name.strip(), description.strip(), price_shards, quantity, stock),
+      )
+      item_id = cur.lastrowid
+      await db.commit()
+
+    await update_black_market_message(self.bot)
+    stock_txt = "∞" if stock < 0 else str(stock)
+    await interaction.followup.send(
+        f"✅ Товар `[{item_id}]` **{name.strip()}** x{quantity} добавлен на"
+        f" Чёрный рынок ({format_shards(price_shards)}, остаток: `{stock_txt}`).",
+        ephemeral=True,
+    )
+    await send_log(
+        guild=interaction.guild,
+        title="🕶️ Добавлен товар на Чёрный рынок",
+        description=(
+            f"**Администратор:** {interaction.user.mention}\n**Товар:**"
+            f" `[{item_id}] {name.strip()}` x{quantity}\n**Цена:**"
+            f" {format_shards(price_shards)}\n**Остаток:** `{stock_txt}`"
+        ),
+        color=discord.Color.dark_purple(),
+    )
+
+  @app_commands.command(
+      name="bm_toggle",
+      description="Включить или скрыть товар Чёрного рынка по ID",
+  )
+  @app_commands.rename(item_id="ид_товара", active="активен")
+  async def bm_toggle(
+      self, interaction: discord.Interaction, item_id: int, active: bool
+  ):
+    if not await ensure_admin(interaction):
+      return
+    await interaction.response.defer(ephemeral=True)
+
+    async with aiosqlite.connect(DB_NAME) as db:
+      cur = await db.execute(
+          "UPDATE black_market_items SET active = ? WHERE id = ?",
+          (1 if active else 0, item_id),
+      )
+      await db.commit()
+      if cur.rowcount == 0:
+        return await interaction.followup.send(
+            f"❌ Товар с ID `{item_id}` не найден.", ephemeral=True
+        )
+
+    await update_black_market_message(self.bot)
+    state_txt = "активен" if active else "скрыт"
+    await interaction.followup.send(
+        f"✅ Товар `[{item_id}]` теперь **{state_txt}**.", ephemeral=True
+    )
+
+  @app_commands.command(
+      name="bm_remove",
+      description="Удалить товар Чёрного рынка по ID",
+  )
+  @app_commands.rename(item_id="ид_товара")
+  async def bm_remove(self, interaction: discord.Interaction, item_id: int):
+    if not await ensure_admin(interaction):
+      return
+    await interaction.response.defer(ephemeral=True)
+
+    async with aiosqlite.connect(DB_NAME) as db:
+      cur = await db.execute(
+          "DELETE FROM black_market_items WHERE id = ?", (item_id,)
+      )
+      await db.commit()
+      if cur.rowcount == 0:
+        return await interaction.followup.send(
+            f"❌ Товар с ID `{item_id}` не найден.", ephemeral=True
+        )
+
+    await update_black_market_message(self.bot)
+    await interaction.followup.send(
+        f"🗑️ Товар `[{item_id}]` удалён с Чёрного рынка.", ephemeral=True
     )
 
   @app_commands.command(

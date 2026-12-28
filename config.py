@@ -39,6 +39,7 @@ LUMENS_EMOJI = (
     os.getenv("LUMENS_EMOJI", "<:lumens:1578075192222027857>").strip()
     or "<:lumens:1578075192222027857>"
 )
+SHARDS_EMOJI = os.getenv("SHARDS_EMOJI", "🪨").strip() or "🪨"
 
 LUMENS_IMAGE_PATH = "minfats.png"
 WORLD_MAP_IMAGE_PATH = "world_map.png"
@@ -74,7 +75,16 @@ SEASON_PASS_TOTAL_TIERS = 30
 SEASON_PASS_PER_PAGE = 10
 SEASON_PASS_MAX_XP = 3000
 
+SEASON_SHARDS_DESCRIPTION = (
+    "Особая валюта сезонного пропуска, которую нельзя заработать обычной"
+    " торговлей люменами — деньги персонажи добывают сами в отыгрыше. За"
+    " весь пропуск можно собрать **350 осколков** и потратить их в лавке"
+    " нижних уровней на товары чёрного рынка, недоступные в обычных"
+    " магазинах."
+)
+
 SEASON_PASS_ITEM_DESCRIPTIONS: dict[str, str] = {
+    "Осколки": SEASON_SHARDS_DESCRIPTION,
     "Сухой паёк глубин": (
         "Плотный походный рацион, который выручает в затяжных вылазках и"
         " тоннелях, когда нет возможности зайти в таверну или развести костёр."
@@ -103,11 +113,23 @@ SEASON_PASS_ITEM_DESCRIPTIONS: dict[str, str] = {
 
 def _build_season_rewards() -> list[dict]:
   rewards: list[dict] = []
+  # Суммарно ровно 350 осколков за 30 ступеней:
+  # 20 * 10 + 8 * 15 + 1 * 10 + 1 * 20 = 350.
   for tier in range(1, SEASON_PASS_TOTAL_TIERS + 1):
     # Плавная кривая до 3000 XP за 30 ступеней.
-    req_xp = int(round(SEASON_PASS_MAX_XP * ((tier / SEASON_PASS_TOTAL_TIERS) ** 1.15)))
+    req_xp = int(
+        round(SEASON_PASS_MAX_XP * ((tier / SEASON_PASS_TOTAL_TIERS) ** 1.15))
+    )
     tokens = 2 if tier in (10, 20, 30) else (1 if tier % 5 == 0 else 0)
-    lumens = 250 if tier == 30 else (150 if tier % 3 == 0 else 75)
+    if tier == 30:
+      shards = 20
+    elif tier == 29:
+      shards = 10
+    elif tier % 3 == 0:
+      shards = 15
+    else:
+      shards = 10
+
     item_name = ""
     item_qty = 0
     if tier == 5:
@@ -129,7 +151,8 @@ def _build_season_rewards() -> list[dict]:
             "xp": req_xp,
             "title": f"Ступень {tier}",
             "tokens": tokens,
-            "lumens": lumens,
+            "shards": shards,
+            "lumens": 0,
             "role_id": 0,
             "item_name": item_name,
             "item_qty": item_qty,

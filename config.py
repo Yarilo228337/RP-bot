@@ -1,9 +1,4 @@
 import os
-
-DATA_DIR = os.getenv("DATA_DIR") or ("data" if os.path.isdir("data") else ".")
-os.makedirs(DATA_DIR, exist_ok=True)
-DB_NAME = os.path.join(DATA_DIR, "rp_bot.db")
-
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -18,7 +13,13 @@ LOG_CHANNEL_ID = int(os.getenv("LOG_CHANNEL_ID", 0))
 ADMIN_CHAT_ID = int(os.getenv("ADMIN_CHAT_ID", 1543110415129780229))
 OWNER_ID = int(os.getenv("OWNER_ID", 0))
 PROXY_URL = os.getenv("PROXY_URL", "").strip() or None
-DB_NAME = os.getenv("DB_NAME", "rp_bot.db")
+
+DATA_DIR = (
+    os.getenv("DATA_DIR")
+    or ("/app/data" if os.path.isdir("/app/data") else ("data" if os.path.isdir("data") else "."))
+)
+os.makedirs(DATA_DIR, exist_ok=True)
+DB_NAME = os.getenv("DB_NAME") or os.path.join(DATA_DIR, "rp_bot.db")
 
 LUMENS_EMOJI = (
     os.getenv("LUMENS_EMOJI", "<:lumens:1578075192222027857>").strip()
@@ -195,70 +196,70 @@ TOKEN_SHOP_ITEMS = [
 
 LEVEL_REWARDS = {
     5: {
-        "add": [1543110412122329115],  # LVL 5
+        "add": [1543110412122329115],
         "remove": [],
     },
     10: {
-        "add": [1543110412122329114],  # LVL 10
-        "remove": [1543110412122329115],  # LVL 5
+        "add": [1543110412122329114],
+        "remove": [1543110412122329115],
     },
     15: {
         "add": [
             1543110412386574432,
             1543110412122329113,
-        ],  # Старший рольщик, LVL 15
-        "remove": [1543110412122329114],  # LVL 10
+        ],
+        "remove": [1543110412122329114],
     },
     20: {
-        "add": [1543110412122329112],  # LVL 20
-        "remove": [1543110412122329113],  # LVL 15
+        "add": [1543110412122329112],
+        "remove": [1543110412122329113],
     },
     25: {
-        "add": [1543110412122329111],  # LVL 25
-        "remove": [1543110412122329112],  # LVL 20
+        "add": [1543110412122329111],
+        "remove": [1543110412122329112],
     },
     30: {
         "add": [
             1543110412625518676,
             1543110412122329110,
-        ],  # Рольщик со стажем, LVL 30
+        ],
         "remove": [
             1543110412386574432,
             1543110412122329111,
-        ],  # Старший рольщик, LVL 25
+        ],
     },
     35: {
-        "add": [1543110412122329109],  # LVL 35
-        "remove": [1543110412122329110],  # LVL 30
+        "add": [1543110412122329109],
+        "remove": [1543110412122329110],
     },
     40: {
-        "add": [1543110412122329108],  # LVL 40
-        "remove": [1543110412122329109],  # LVL 35
+        "add": [1543110412122329108],
+        "remove": [1543110412122329109],
     },
     45: {
-        "add": [1543110412042764408],  # LVL 45
-        "remove": [1543110412122329108],  # LVL 40
+        "add": [1543110412042764408],
+        "remove": [1543110412122329108],
     },
     50: {
         "add": [
             1543110412625518677,
             1543110412042764407,
-        ],  # Мастер RolePlay, LVL 50
+        ],
         "remove": [
             1543110412625518676,
             1543110412042764408,
-        ],  # Рольщик со стажем, LVL 45
+        ],
     },
     80: {
-        "add": [1543110412738756633],  # Живая легенда
-        "remove": [1543110412625518677],  # Мастер RolePlay
+        "add": [1543110412738756633],
+        "remove": [1543110412625518677],
     },
 }
 
 ALL_LEVEL_ROLE_IDS = set()
 for _cfg in LEVEL_REWARDS.values():
-  ALL_LEVEL_ROLE_IDS.update(_cfg["add"])
-  ALL_LEVEL_ROLE_IDS.update(_cfg["remove"])
+    ALL_LEVEL_ROLE_IDS.update(_cfg["add"])
+    ALL_LEVEL_ROLE_IDS.update(_cfg["remove"])
 
 AUTOROLES_DATA = [
     (

@@ -6,6 +6,8 @@ from config import (
     LEVEL_TOKEN_MILESTONE,
     LEVEL_TOKENS_PER_MILESTONE,
     MIN_RP_POST_CHARS,
+    SEASON_MONTHS,
+    SEASON_PASS_TOTAL_TIERS,
     TAVERN_THREAD_ID,
 )
 from database import is_gm_or_staff_member
@@ -57,18 +59,30 @@ HELP_SECTIONS: dict[str, dict] = {
         ],
     },
     "levels": {
-        "label": "Уровни и жетоны",
+        "label": "Уровни, жетоны и пропуск",
         "emoji": "🎟️",
-        "description": "Опыт за РП-посты, топ сервера и магазин жетонов",
+        "description": (
+            f"Опыт за РП-посты, топ сервера, магазин жетонов и сезонный"
+            f" пропуск ({SEASON_PASS_TOTAL_TIERS} ступеней, сброс раз в"
+            f" {SEASON_MONTHS} мес.)"
+        ),
         "staff_only": False,
         "commands": [
             (
                 "/rank [игрок]",
-                "Показывает уровень, место в топе, баланс жетонов, прогресс XP, уровневые роли и статистику РП-постов.",
+                "Показывает уровень, место в топе, баланс жетонов, прогресс XP, сезонный пропуск, уровневые роли и статистику РП-постов.",
             ),
             (
                 "/leaderboard",
                 "Топ-10 участников сервера по опыту за RolePlay и уровню.",
+            ),
+            (
+                "/pass",
+                f"Открывает виджет сезонного пропуска ({SEASON_PASS_TOTAL_TIERS} фиксированных наград по 3 страницам, прогресс-бары, клейм и кнопка «📖 Предметы»).",
+            ),
+            (
+                "/pass_claim [ступень] [слот]",
+                "Забирает награду достигнутой ступени пропуска (1–30); слот 1–3 нужен для люменов и предметов.",
             ),
             (
                 f"Начисление XP и жетонов (Таверна: <#{TAVERN_THREAD_ID}>)",

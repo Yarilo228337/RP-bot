@@ -68,12 +68,58 @@ BONUS_XP_STEP_CHARS = 500
 BONUS_XP_PER_STEP = 5
 POST_MERGE_TIMEOUT = 25.0
 
+# Сезонный пропуск (обновляется каждые 3 месяца, 30 фиксированных ступеней).
+SEASON_MONTHS = 3
+SEASON_PASS_TOTAL_TIERS = 30
+SEASON_PASS_PER_PAGE = 10
+SEASON_PASS_MAX_XP = 3000
+
+
+def _build_season_rewards() -> list[dict]:
+  rewards: list[dict] = []
+  for tier in range(1, SEASON_PASS_TOTAL_TIERS + 1):
+    # Плавная кривая до 3000 XP за 30 ступеней.
+    req_xp = int(round(SEASON_PASS_MAX_XP * ((tier / SEASON_PASS_TOTAL_TIERS) ** 1.15)))
+    tokens = 2 if tier in (10, 20, 30) else (1 if tier % 5 == 0 else 0)
+    lumens = 250 if tier == 30 else (150 if tier % 3 == 0 else 75)
+    item_name = ""
+    item_qty = 0
+    if tier == 5:
+      item_name, item_qty = "Сухой паёк глубин", 2
+    elif tier == 10:
+      item_name, item_qty = "Флакон стабилизации", 1
+    elif tier == 15:
+      item_name, item_qty = "Редкий реагент глубин", 1
+    elif tier == 20:
+      item_name, item_qty = "Знак участника экспедиции", 1
+    elif tier == 25:
+      item_name, item_qty = "Свиток покровительства", 1
+    elif tier == 30:
+      item_name, item_qty = "Печать летописца сезона", 1
+
+    rewards.append(
+        {
+            "tier": tier,
+            "xp": req_xp,
+            "title": f"Ступень {tier}",
+            "tokens": tokens,
+            "lumens": lumens,
+            "role_id": 0,
+            "item_name": item_name,
+            "item_qty": item_qty,
+        }
+    )
+  return rewards
+
+
+SEASON_PASS_REWARDS = _build_season_rewards()
+
 TOKEN_SHOP_ITEMS = [
     {
         "id": "slot_boost",
         "name": "Стартовый буст нового слота",
         "price": 2,
-        "category": "Дешёвая категория (1–2 жетона)",
+        "category": "Дешёвая категория (1-2 жетона)",
         "short_desc": (
             "250 люменов, связи в городе и припасы в «Очаге» для свободного слота"
         ),
@@ -92,14 +138,14 @@ TOKEN_SHOP_ITEMS = [
         "id": "rare_consumable",
         "name": "Редкий расходник глубин",
         "price": 2,
-        "category": "Дешёвая категория (1–2 жетона)",
+        "category": "Дешёвая категория (1-2 жетона)",
         "short_desc": (
             "Редкий припас/реагент под запрос игрока на рассмотрение ГМа"
         ),
         "panel_desc": (
             "Полезный припас, реагент или расходник для вылазок и сцен, который"
             " трудно найти в обычном поиске. Игрок может сам запросить"
-            " конкретный предмет, а ГМ — рассмотреть его заявку."
+            " конкретный предмет, а ГМ - рассмотреть его заявку."
         ),
         "mode": "gm_request",
     },
@@ -107,7 +153,7 @@ TOKEN_SHOP_ITEMS = [
         "id": "plot_clue",
         "name": "Сюжетная зацепка / слух",
         "price": 1,
-        "category": "Дешёвая категория (1–2 жетона)",
+        "category": "Дешёвая категория (1-2 жетона)",
         "short_desc": "Наводка, слух или деталь от ГМа по локации или фракции",
         "panel_desc": (
             "Небольшая наводка, слух или деталь от ГМа по локации или фракции"
@@ -120,7 +166,7 @@ TOKEN_SHOP_ITEMS = [
         "id": "remove_hardcore_plus",
         "name": "Снятие роли «Хардкор+»",
         "price": 4,
-        "category": "Средняя категория (3–5 жетонов)",
+        "category": "Средняя категория (3-5 жетонов)",
         "short_desc": (
             "Снятие штрафной роли за исправление в РП и активность"
         ),
@@ -134,7 +180,7 @@ TOKEN_SHOP_ITEMS = [
         "id": "rare_artifact",
         "name": "Редкий артефакт / особый предмет",
         "price": 5,
-        "category": "Средняя категория (3–5 жетонов)",
+        "category": "Средняя категория (3-5 жетонов)",
         "short_desc": (
             "Редкий предмет с историей или свойством на усмотрение ГМов"
         ),
@@ -148,7 +194,7 @@ TOKEN_SHOP_ITEMS = [
         "id": "rare_encounter",
         "name": "Редкая встреча / закрытый контакт",
         "price": 5,
-        "category": "Средняя категория (3–5 жетонов)",
+        "category": "Средняя категория (3-5 жетонов)",
         "short_desc": (
             "Премиальная сюжетная ветка/встреча под развитие персонажа с ГМом"
         ),
@@ -164,7 +210,7 @@ TOKEN_SHOP_ITEMS = [
         "id": "personal_trophy",
         "name": "Личный трофей / именная гравировка",
         "price": 3,
-        "category": "Средняя категория (3–5 жетонов)",
+        "category": "Средняя категория (3-5 жетонов)",
         "short_desc": (
             "Особый статус или свойство на предмет персонажа на усмотрение ГМов"
         ),
@@ -179,7 +225,7 @@ TOKEN_SHOP_ITEMS = [
         "id": "revive_character",
         "name": "Воскрешение погибшего персонажа",
         "price": 8,
-        "category": "Высокая категория (7–9 жетонов)",
+        "category": "Высокая категория (7-9 жетонов)",
         "short_desc": (
             "Редкий шанс вернуть погибшего героя с обоснованием для ГМа и"
             " последующим обсуждением"
@@ -196,7 +242,7 @@ TOKEN_SHOP_ITEMS = [
         "id": "unique_artifact",
         "name": "Уникальный артефакт глубин",
         "price": 9,
-        "category": "Высокая категория (7–9 жетонов)",
+        "category": "Высокая категория (7-9 жетонов)",
         "short_desc": (
             "Штучный предмет исключительной ценности в рамках правил баланса"
         ),

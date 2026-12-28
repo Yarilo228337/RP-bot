@@ -1,4 +1,3 @@
-
 import asyncio
 import discord
 from discord.ext import commands
@@ -10,7 +9,13 @@ from config import (
     TOKEN,
     XP_ALLOWED_CATEGORY_IDS,
 )
-from database import calculate_post_xp, grant_xp_to_member, init_db
+from database import (
+    calculate_post_xp,
+    grant_xp_to_member,
+    init_db,
+    send_log,
+    sync_season_if_needed,
+)
 from views import (
     AutoRoleControlView,
     FAQControlView,
@@ -44,6 +49,7 @@ class RPBot(commands.Bot):
         self.pending_posts: dict[tuple[int, int], dict] = {}
         self.synced_guild_ids: set[int] = set()
         self.command_sync_lock = asyncio.Lock()
+        self.season_watcher_task: asyncio.Task | None = None
 
     async def setup_hook(self):
         await init_db()
@@ -59,6 +65,29 @@ class RPBot(commands.Bot):
         self.add_view(FAQControlView())
         self.add_view(AutoRoleControlView())
         self.add_view(ShopControlView())
+
+        self.season_watcher_task = asyncio.create_task(self._season_watcher())
+
+    async def _season_watcher(self):
+        while True:
+            try:
+                await asyncio.sleep(3600)
+                season_id, reset_happened = await sync_season_if_needed()
+                if reset_happened:
+                    for guild in self.guilds:
+                        await send_log(
+                            guild=guild,
+                            title="🗓️ Новый сезон пропуска",
+                            description=(
+                                f"Сезонный счётчик XP и отметки наград"
+                                f" сброшены под сезон **`{season_id}`**."
+                            ),
+                            color=discord.Color.gold(),
+                        )
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                print(f"[SEASON WARN] {exc}")
 
     async def sync_guild_commands(self, guild: discord.Guild):
         async with self.command_sync_lock:

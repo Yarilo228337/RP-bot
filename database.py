@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import os
 from typing import Optional
 import aiosqlite
@@ -20,9 +21,28 @@ from config import (
     MIN_RP_POST_CHARS,
     OWNER_ID,
     RULES_CHANNEL_ID,
+    SEASON_MONTHS,
+    SEASON_PASS_REWARDS,
     TAVERN_THREAD_ID,
     TOKEN_SHOP_ITEMS,
 )
+
+
+def get_current_season_id(now: Optional[datetime] = None) -> str:
+  """Возвращает идентификатор текущего 3-месячного сезона, например '2026-Q4'."""
+  dt = now or datetime.now(timezone.utc)
+  quarter = ((dt.month - 1) // SEASON_MONTHS) + 1
+  return f"{dt.year}-Q{quarter}"
+
+
+def get_season_end_utc(now: Optional[datetime] = None) -> datetime:
+  """Возвращает дату окончания текущего 3-месячного сезона в UTC."""
+  dt = now or datetime.now(timezone.utc)
+  quarter = ((dt.month - 1) // SEASON_MONTHS) + 1
+  end_month = quarter * SEASON_MONTHS
+  if end_month == 12:
+    return datetime(dt.year + 1, 1, 1, tzinfo=timezone.utc)
+  return datetime(dt.year, end_month + 1, 1, tzinfo=timezone.utc)
 
 
 def format_lumens(amount: int) -> str:
@@ -187,6 +207,229 @@ async def sync_level_roles(
   return added_roles, removed_roles
 
 
+async def ensure_current_season(db: aiosqlite.Connection) -> str:
+  """Проверяет активный сезон и при смене квартала сбрасывает сезонный прогресс."""
+  current_season = get_current_season_id()
+  async with db.execute(
+      "SELECT active_season_id FROM season_state WHERE id = 1"
+  ) as cur:
+    row = await cur.fetchone()
+
+  active_season = row[0] if row else current_season
+  if active_season != current_season:
+    await db.execute("DELETE FROM season_claims")
+    await db.execute(
+        "UPDATE user_levels SET season_xp = 0, season_id = ?",
+        (current_season,),
+    )
+    await db.execute(
+        "UPDATE season_state SET active_season_id = ? WHERE id = 1",
+        (current_season,),
+    )
+  return current_season
+
+
+async def sync_season_if_needed() -> tuple[str, bool]:
+  """Публичная проверка смены сезона (возвращает (season_id, произошёл_ли_сброс))."""
+  current_season = get_current_season_id()
+  reset_happened = False
+  async with aiosqlite.connect(DB_NAME) as db:
+    await db.execute("BEGIN IMMEDIATE")
+    async with db.execute(
+        "SELECT active_season_id FROM season_state WHERE id = 1"
+    ) as cur:
+      row = await cur.fetchone()
+    active_season = row[0] if row else current_season
+    if active_season != current_season:
+      await ensure_current_season(db)
+      reset_happened = True
+    await db.commit()
+  return current_season, reset_happened
+
+
+async def get_season_progress(user_id: int) -> tuple[str, int, set[int]]:
+  """Возвращает (season_id, season_xp, claimed_tiers)."""
+  async with aiosqlite.connect(DB_NAME) as db:
+    await db.execute("BEGIN IMMEDIATE")
+    season_id = await ensure_current_season(db)
+    async with db.execute(
+        "SELECT season_xp, season_id FROM user_levels WHERE user_id = ?",
+        (user_id,),
+    ) as cur:
+      row = await cur.fetchone()
+
+    season_xp = row[0] if (row and row[1] == season_id) else 0
+    if row and row[1] != season_id:
+      season_xp = 0
+      await db.execute(
+          "UPDATE user_levels SET season_xp = 0, season_id = ? WHERE user_id = ?",
+          (season_id, user_id),
+      )
+
+    async with db.execute(
+        "SELECT tier FROM season_claims WHERE user_id = ? AND season_id = ?",
+        (user_id, season_id),
+    ) as cur:
+      claimed = {r[0] for r in await cur.fetchall()}
+    await db.commit()
+  return season_id, season_xp, claimed
+
+
+async def claim_season_reward(
+    member: discord.Member, tier: int, slot: int = 1
+) -> tuple[bool, str]:
+  """Выдаёт награду указанной ступени сезонного пропуска."""
+  reward = next(
+      (item for item in SEASON_PASS_REWARDS if item["tier"] == tier), None
+  )
+  if not reward:
+    return False, "❌ Такой ступени сезонного пропуска не существует."
+
+  async with aiosqlite.connect(DB_NAME) as db:
+    await db.execute("BEGIN IMMEDIATE")
+    season_id = await ensure_current_season(db)
+
+    async with db.execute(
+        "SELECT season_xp, season_id, tokens FROM user_levels WHERE user_id = ?",
+        (member.id,),
+    ) as cur:
+      lvl_row = await cur.fetchone()
+
+    season_xp = lvl_row[0] if (lvl_row and lvl_row[1] == season_id) else 0
+    cur_tokens = lvl_row[2] if lvl_row else 0
+
+    if season_xp < reward["xp"]:
+      await db.rollback()
+      return (
+          False,
+          f"❌ Недостаточно сезонного опыта: нужно `{reward['xp']}` XP, у вас"
+          f" `{season_xp}` XP.",
+      )
+
+    async with db.execute(
+        "SELECT 1 FROM season_claims WHERE user_id = ? AND season_id = ?"
+        " AND tier = ?",
+        (member.id, season_id, tier),
+    ) as cur:
+      if await cur.fetchone():
+        await db.rollback()
+        return False, "❌ Награда этой ступени уже получена в текущем сезоне."
+
+    need_char = reward["lumens"] > 0 or bool(reward["item_name"])
+    char_name = None
+    if need_char:
+      async with db.execute(
+          "SELECT name, lumens FROM characters WHERE user_id = ? AND slot = ?",
+          (member.id, slot),
+      ) as cur:
+        char_row = await cur.fetchone()
+      if not char_row:
+        await db.rollback()
+        return (
+            False,
+            f"❌ Для получения люменов/предмета нужен персонаж в слоте {slot}."
+            " Укажите другой слот в `/pass_claim`.",
+        )
+      char_name = char_row[0]
+      if reward["lumens"] > 0:
+        await db.execute(
+            "UPDATE characters SET lumens = lumens + ? WHERE user_id = ?"
+            " AND slot = ?",
+            (reward["lumens"], member.id, slot),
+        )
+      if reward["item_name"]:
+        qty = max(1, reward.get("item_qty", 1))
+        async with db.execute(
+            "SELECT id FROM inventory WHERE user_id = ? AND slot = ?"
+            " AND item_name = ?",
+            (member.id, slot, reward["item_name"]),
+        ) as cur:
+          inv_row = await cur.fetchone()
+        if inv_row:
+          await db.execute(
+              "UPDATE inventory SET quantity = quantity + ? WHERE id = ?",
+              (qty, inv_row[0]),
+          )
+        else:
+          await db.execute(
+              "INSERT INTO inventory (user_id, slot, item_name, quantity,"
+              " description) VALUES (?, ?, ?, ?, ?)",
+              (
+                  member.id,
+                  slot,
+                  reward["item_name"],
+                  qty,
+                  f"Награда сезонного пропуска ({season_id})",
+              ),
+          )
+
+    if reward["tokens"] > 0:
+      new_tokens = cur_tokens + reward["tokens"]
+      await db.execute(
+          """INSERT INTO user_levels (user_id, tokens, season_xp, season_id)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(user_id) DO UPDATE SET
+                 tokens = user_levels.tokens + ?,
+                 season_xp = ?,
+                 season_id = ?""",
+          (
+              member.id,
+              new_tokens,
+              season_xp,
+              season_id,
+              reward["tokens"],
+              season_xp,
+              season_id,
+          ),
+      )
+
+    await db.execute(
+        "INSERT INTO season_claims (user_id, season_id, tier, claimed_at)"
+        " VALUES (?, ?, ?, ?)",
+        (
+            member.id,
+            season_id,
+            tier,
+            datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        ),
+    )
+    await db.commit()
+
+  if reward.get("role_id") and member.guild:
+    role = member.guild.get_role(reward["role_id"])
+    if role and role not in member.roles:
+      try:
+        await member.add_roles(
+            role, reason=f"Сезонный пропуск {season_id}, ступень {tier}"
+        )
+      except discord.Forbidden:
+        pass
+
+  parts = [f"**{reward['title']}** (ступень {tier})"]
+  if reward["tokens"] > 0:
+    parts.append(f"+{reward['tokens']} жетонов")
+  if reward["lumens"] > 0:
+    parts.append(f"{format_lumens(reward['lumens'])} -> {char_name} (слот {slot})")
+  if reward["item_name"]:
+    parts.append(
+        f"{reward['item_name']} x{max(1, reward.get('item_qty', 1))} ->"
+        f" {char_name} (слот {slot})"
+    )
+
+  if member.guild:
+    await send_log(
+        guild=member.guild,
+        title="🎟️ Получена награда сезонного пропуска",
+        description=(
+            f"**Игрок:** {member.mention}\n"
+            f"**Сезон:** `{season_id}`\n"
+            f"**Награда:** {', '.join(parts)}"
+        ),
+        color=discord.Color.gold(),
+    )
+  return True, f"✅ Выдана награда: {', '.join(parts)}."
+
+
 async def grant_xp_to_member(
     member: discord.Member,
     xp_delta: int,
@@ -198,9 +441,11 @@ async def grant_xp_to_member(
 
   async with aiosqlite.connect(DB_NAME) as db:
     await db.execute("BEGIN IMMEDIATE")
+    season_id = await ensure_current_season(db)
+
     async with db.execute(
-        "SELECT xp, level, total_posts, total_chars, tokens, max_rewarded_level"
-        " FROM user_levels WHERE user_id = ?",
+        "SELECT xp, level, total_posts, total_chars, tokens, max_rewarded_level,"
+        " season_xp, season_id FROM user_levels WHERE user_id = ?",
         (member.id,),
     ) as cur:
       row = await cur.fetchone()
@@ -211,11 +456,13 @@ async def grant_xp_to_member(
     old_chars = row[3] if row else 0
     old_tokens = row[4] if row else 0
     old_max_rewarded = row[5] if row else 0
+    old_season_xp = row[6] if (row and row[7] == season_id) else 0
 
     new_xp = max(0, old_xp + xp_delta)
     new_level, _, _ = calculate_level_from_xp(new_xp)
     new_posts = old_posts + (1 if is_rp_post else 0)
     new_chars = old_chars + (post_chars if is_rp_post else 0)
+    new_season_xp = max(0, old_season_xp + xp_delta)
 
     earned_tokens, new_max_rewarded = calculate_milestone_tokens(
         old_max_rewarded, new_level
@@ -223,15 +470,20 @@ async def grant_xp_to_member(
     new_tokens = old_tokens + earned_tokens
 
     await db.execute(
-        """INSERT INTO user_levels (user_id, xp, level, total_posts, total_chars, tokens, max_rewarded_level)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
+        """INSERT INTO user_levels (
+               user_id, xp, level, total_posts, total_chars, tokens,
+               max_rewarded_level, season_xp, season_id
+           )
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(user_id) DO UPDATE SET
                xp = excluded.xp,
                level = excluded.level,
                total_posts = excluded.total_posts,
                total_chars = excluded.total_chars,
                tokens = excluded.tokens,
-               max_rewarded_level = excluded.max_rewarded_level""",
+               max_rewarded_level = excluded.max_rewarded_level,
+               season_xp = excluded.season_xp,
+               season_id = excluded.season_id""",
         (
             member.id,
             new_xp,
@@ -240,6 +492,8 @@ async def grant_xp_to_member(
             new_chars,
             new_tokens,
             new_max_rewarded,
+            new_season_xp,
+            season_id,
         ),
     )
     await db.commit()
@@ -368,6 +622,21 @@ async def init_db():
             )
         """)
     await db.execute("""
+            CREATE TABLE IF NOT EXISTS season_state (
+                id INTEGER PRIMARY KEY,
+                active_season_id TEXT NOT NULL
+            )
+        """)
+    await db.execute("""
+            CREATE TABLE IF NOT EXISTS season_claims (
+                user_id INTEGER NOT NULL,
+                season_id TEXT NOT NULL,
+                tier INTEGER NOT NULL,
+                claimed_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, season_id, tier)
+            )
+        """)
+    await db.execute("""
             CREATE TABLE IF NOT EXISTS characters (
                 user_id INTEGER NOT NULL,
                 slot INTEGER NOT NULL,
@@ -419,7 +688,9 @@ async def init_db():
                 total_posts INTEGER DEFAULT 0,
                 total_chars INTEGER DEFAULT 0,
                 tokens INTEGER DEFAULT 0,
-                max_rewarded_level INTEGER DEFAULT 0
+                max_rewarded_level INTEGER DEFAULT 0,
+                season_xp INTEGER DEFAULT 0,
+                season_id TEXT DEFAULT ''
             )
         """)
     await db.execute("""
@@ -435,9 +706,16 @@ async def init_db():
     await _ensure_column(
         db, "user_levels", "max_rewarded_level", "INTEGER DEFAULT 0"
     )
+    await _ensure_column(db, "user_levels", "season_xp", "INTEGER DEFAULT 0")
+    await _ensure_column(db, "user_levels", "season_id", "TEXT DEFAULT ''")
     await db.execute(
         "INSERT OR IGNORE INTO stats (id, total_tickets) VALUES (1, 0)"
     )
+    await db.execute(
+        "INSERT OR IGNORE INTO season_state (id, active_season_id) VALUES (1, ?)",
+        (get_current_season_id(),),
+    )
+    await ensure_current_season(db)
     await db.commit()
 
 
@@ -478,7 +756,7 @@ def create_panel_embed(total: int, pending: int) -> discord.Embed:
       " не будет написана хотя бы одна анкета, вы не будете допущены к РП.\n>"
       " Если вас просят переделать что-то в анкете или не принимают её, не"
       " нужно беситься, а просто спокойно слушайте указания.\n> Лимит"
-      " количества активных персонажей – 3.\n> Если возникают вопросы или"
+      " количества активных персонажей - 3.\n> Если возникают вопросы или"
       f" проблемы — {owner_mention}.\n\n**Правила:** 📜\n• Запрещено"
       " оффтопить\n\n📈 **Статистика**\n\n🎫 **Тикеты за всё время:**"
       f" `{total}`\n🎫 **Тикетов в ожидании:** `{pending}`"
@@ -494,7 +772,7 @@ def build_shop_embed() -> discord.Embed:
       description=(
           "За каждые **5 уровней** (`5, 10, 15, 20...`) вы получаете **2 жетона уровня**, "
           "а также можете зарабатывать их на ивентах.\n"
-          "• **Уровень и опыт при покупках не сбрасываются** — тратите только жетоны.\n"
+          "• **Уровень и опыт при покупках не сбрасываются** - тратите только жетоны.\n"
           "• Ассортимент не конечный и может обновляться.\n"
           "• Нажмите кнопку **«Мой баланс»** ниже, чтобы посмотреть свои жетоны и бронь слотов."
       ),

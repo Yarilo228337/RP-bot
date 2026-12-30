@@ -1652,7 +1652,7 @@ class AssignCharacterSelect(discord.ui.Select):
           "SELECT status, title FROM quests WHERE id = ?", (self.quest_id,)
       ) as cur:
         q = await cur.fetchone()
-      if not q or q[0] != "open":
+      if not q or (q[0] or "").strip().lower() != "open":
         await db.rollback()
         return await interaction.response.send_message(
             "❌ Этот квест уже занят другим персонажем или недоступен.",
@@ -1714,9 +1714,14 @@ class QuestBoardView(discord.ui.View):
     async with aiosqlite.connect(DB_NAME) as db:
       async with db.execute(
           "SELECT id, title, description, reward_lumens, reward_item FROM"
-          " quests WHERE status = 'open'"
+          " quests WHERE LOWER(TRIM(status)) = 'open' ORDER BY id ASC"
       ) as cur:
         open_quests = await cur.fetchall()
+
+      async with db.execute(
+          "SELECT COUNT(*) FROM quests WHERE LOWER(TRIM(status)) = 'in_progress'"
+      ) as cur:
+        in_progress_count = (await cur.fetchone())[0]
 
       async with db.execute(
           "SELECT slot, name, age, race FROM characters WHERE user_id = ? ORDER"
@@ -1732,9 +1737,13 @@ class QuestBoardView(discord.ui.View):
           ephemeral=True,
       )
     if not open_quests:
-      return await interaction.response.send_message(
-          "ℹ️ На доске сейчас нет открытых контрактов.", ephemeral=True
-      )
+      msg = "ℹ️ На доске сейчас нет открытых контрактов."
+      if in_progress_count:
+        msg += (
+            f" Сейчас в работе: `{in_progress_count}`"
+            " (они отображаются на доске жёлтым статусом)."
+        )
+      return await interaction.response.send_message(msg, ephemeral=True)
 
     view = discord.ui.View(timeout=60)
     view.add_item(TakeQuestSelect(open_quests, user_chars))
